@@ -1,0 +1,18 @@
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Editors
+.vscode/
+.idea/
+
+# Secrets
+.env
+*.env
+
+# Dependencies
+node_modules/
+
+# Optional: uncomment to exclude
+# AGENTS.md
