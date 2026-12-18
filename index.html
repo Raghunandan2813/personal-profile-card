@@ -2,7 +2,7 @@
 <!-- Contents
   JavaScript — theme, intro, email, GitHub and desktop tilt
   CSS — Theme, Layout, Card, Skills, GitHub, Buttons, Animations, Intro
-  HTML — paper overlay, profile card and toast
+  HTML — profile card and toast
 -->
 <html lang="en">
 <head>
@@ -44,46 +44,171 @@
       const stage = document.querySelector('.card-stage');
       const motion = matchMedia('(prefers-reduced-motion: no-preference)');
 
-      // Intro — unfold once per session and clean up on skip or completion.
-      function playPaperIntro() {
-        const paper = stage.querySelector('.paper');
-        const key = 'profile-paper-intro';
+      // Intro — cut one continuous surface into neighbouring, uneven pieces.
+      const card = stage.querySelector('.profile-card');
+      const rows = 6;
+      const columns = 4;
+
+      function landscapeImage(header) {
+        // An SVG background cannot inherit the document's theme selectors.
+        const svg = header.querySelector('svg').cloneNode(true);
+        svg.querySelector(currentTheme() === 'dark' ? '.day-sun' : '.night-sky').remove();
+        svg.style.backgroundColor = getComputedStyle(header).backgroundColor;
+        const source = new XMLSerializer().serializeToString(svg);
+        return 'url("data:image/svg+xml,' + encodeURIComponent(source) + '")';
+      }
+
+      function cutPieces(layer, width, height) {
+        const cellWidth = width / columns;
+        const cellHeight = height / rows;
+        // Share corners and edge midpoints so the torn edges line up.
+        function coordinate(index, count, size) {
+          const jitter = index === 0 || index === count * 2 ? 0 : (Math.random() - .5) * .09;
+          return (index / 2 + jitter) * size;
+        }
+        const mesh = Array.from({ length: rows * 2 + 1 }, (_, y) =>
+          Array.from({ length: columns * 2 + 1 }, (_, x) =>
+            [coordinate(x, columns, cellWidth), coordinate(y, rows, cellHeight)]
+          )
+        );
+
+        const pieces = [];
+        for (let row = 0; row < rows; row++) {
+          for (let col = 0; col < columns; col++) {
+            const x = col * 2;
+            const [top, middle, bottom] = mesh.slice(row * 2, row * 2 + 3);
+            const corners = [
+              top[x], top[x + 1], top[x + 2], middle[x + 2],
+              bottom[x + 2], bottom[x + 1], bottom[x], middle[x]
+            ];
+            const xs = corners.map(point => point[0]);
+            const ys = corners.map(point => point[1]);
+            const left = Math.floor(Math.min(...xs));
+            const upper = Math.floor(Math.min(...ys));
+            const w = Math.ceil(Math.max(...xs)) - left;
+            const h = Math.ceil(Math.max(...ys)) - upper;
+            const polygon = corners.map(([px, py]) => (px - left) + 'px ' + (py - upper) + 'px');
+            const piece = document.createElement('div');
+            piece.className = 'fragment';
+            Object.assign(piece.style, {
+              left: left + 'px', top: upper + 'px', width: w + 'px', height: h + 'px',
+              clipPath: 'polygon(' + polygon.join(', ') + ')',
+              backgroundPosition: -left + 'px ' + -upper + 'px'
+            });
+            layer.append(piece);
+            pieces.push({ piece, x: left + w / 2, y: upper + h / 2, radius: Math.hypot(w, h) / 2 });
+          }
+        }
+        return pieces;
+      }
+
+      function flightOrigin(x, y, radius, viewport) {
+        // Clear the viewport even at a diagonal. On phones use the closest edge.
+        const dx = x < viewport.width / 2 ? -x - radius : viewport.width - x + radius;
+        const dy = y < viewport.height / 2 ? -y - radius : viewport.height - y + radius;
+        if (viewport.width < 768) {
+          return Math.abs(dx) < Math.abs(dy) ? [dx, 0] : [0, dy];
+        }
+        return [dx, dy];
+      }
+
+      async function playAssembly() {
+        if (!motion.matches || !Element.prototype.animate) return;
+        const key = 'profile-pieces-intro';
         try {
-          if (!motion.matches || sessionStorage.getItem(key)) return;
+          if (sessionStorage.getItem(key)) return;
           sessionStorage.setItem(key, 'played');
         } catch {
-          // Without session storage, avoid replaying the intro on every visit.
-          return;
+          return; // Avoid replaying on every visit when storage is blocked.
         }
 
+        const groups = ['.initials', 'h1', 'p', '.skills, .profile-actions', '.github-stats', '.social-links'];
+        const delay = 380, flight = 700, fade = 150, stagger = 25, entrance = 180;
+        const total = delay + flight + fade + (groups.length - 1) * stagger + entrance;
+        const layer = document.createElement('div');
+        layer.className = 'fragments';
+        layer.setAttribute('aria-hidden', 'true');
         const controller = new AbortController();
         const options = { capture: true, signal: controller.signal };
-        function finish(skipped = true) {
-          if (skipped) stage.dataset.skipped = 'true';
+        const animations = [];
+        const timeout = setTimeout(skip, total + 500);
+
+        function cleanup() {
+          if (controller.signal.aborted) return;
           clearTimeout(timeout);
           controller.abort();
-          stage.classList.remove('intro');
-          paper.remove();
+          stage.classList.remove('intro', 'assembling');
+          layer.remove();
+          animations.forEach(animation => animation.cancel());
         }
 
-        const timeout = setTimeout(finish, 1590);
-        document.addEventListener('click', finish, options);
-        document.addEventListener('keydown', finish, options);
-        document.addEventListener('focusin', finish, options);
-        motion.addEventListener('change', finish, options);
-        stage.addEventListener('animationend', event => {
-          if (event.target === paper) paper.remove();
-          if (event.target.matches('.social-links')) finish(false);
-        }, options);
+        function skip() {
+          stage.dataset.skipped = 'true';
+          cleanup();
+        }
 
-        // Reuse the current theme's landscape without copying the toggle.
-        const landscape = stage.querySelector('header > svg').cloneNode(true);
-        landscape.classList.add('paper-landscape');
-        paper.querySelector('.upper').append(landscape);
-        stage.classList.add('intro');
-        paper.querySelectorAll('animate').forEach(effect => effect.beginElement?.());
+        function animate(element, frames, timing) {
+          const animation = element.animate(frames, timing);
+          animations.push(animation);
+          return animation.finished;
+        }
+
+        try {
+          document.addEventListener('click', skip, options);
+          document.addEventListener('keydown', skip, options);
+          document.addEventListener('focusin', skip, options);
+          motion.addEventListener('change', skip, options);
+          window.addEventListener('resize', skip, options);
+
+          // Read geometry once, then build the entire layer off the page.
+          const header = card.querySelector('header');
+          const rect = header.getBoundingClientRect();
+          const viewport = { width: document.documentElement.clientWidth, height: window.innerHeight };
+          const pieces = cutPieces(layer, card.clientWidth, card.clientHeight);
+          layer.style.setProperty('--landscape', landscapeImage(header));
+          layer.style.setProperty('--header-size', rect.width + 'px ' + rect.height + 'px');
+          // Clip off-screen starts at the page edges without adding scrollbars.
+          layer.style.height = document.documentElement.scrollHeight + 'px';
+          layer.style.setProperty('--origin-x', rect.left + 'px');
+          layer.style.setProperty('--origin-y', rect.top + window.scrollY + 'px');
+          document.body.append(layer);
+          stage.classList.add('intro', 'assembling');
+
+          await Promise.all(pieces.map(({ piece, x, y, radius }) => {
+            const [dx, dy] = flightOrigin(rect.left + x, rect.top + y, radius, viewport);
+            const rotation = Math.random() * 180 - 90;
+            const scale = .6 + Math.random() * .3;
+            const start = `translate(${dx}px, ${dy}px) rotate(${rotation}deg) scale(${scale})`;
+            piece.style.willChange = 'transform';
+            return animate(piece, [
+              { transform: start, easing: 'cubic-bezier(.22,1,.36,1)' },
+              { transform: 'translateY(-1px) scale(1.004)', offset: .87, easing: 'ease-out' },
+              { transform: 'none' }
+            ], { duration: flight, delay: Math.random() * delay, fill: 'backwards' })
+              .finally(() => piece.style.removeProperty('will-change'));
+          }));
+
+          // Uncover the opaque card before fading only the assembled paper.
+          stage.classList.remove('assembling');
+          await animate(layer, [{ opacity: 1 }, { opacity: 0 }], { duration: fade, fill: 'forwards' });
+          layer.remove();
+
+          const entrances = groups.flatMap((selector, index) =>
+            [...card.querySelectorAll(':scope > :is(' + selector + ')')].map(element =>
+              animate(element, [
+                { opacity: 0, transform: 'translateY(12px)' },
+                { opacity: 1, transform: 'none' }
+              ], { duration: entrance, delay: index * stagger, easing: 'ease-out', fill: 'both' })
+            )
+          );
+          await Promise.all(entrances);
+        } catch {
+          // Cancelling a Web Animation rejects its finished promise.
+          stage.dataset.skipped = 'true';
+        } finally {
+          cleanup();
+        }
       }
-      playPaperIntro();
 
       // Theme toggle — keep the icon and accessible state in sync.
       const toggle = document.querySelector('header button');
@@ -205,8 +330,6 @@
       }
 
       async function getStats() {
-        const cached = readCache();
-        if (cached) return cached;
         const { public_repos } = await fetchGitHub(userUrl);
         const stats = { repos: public_repos, ...await summarizeRepos(public_repos) };
         saveCache(stats);
@@ -223,7 +346,7 @@
       }
 
       // Announce only the final values, even inside the live status region.
-      function renderCounts(stats, animate) {
+      function renderCounts(stats, animate = true) {
         const format = new Intl.NumberFormat();
         const counters = [];
         for (const key of ['repos', 'stars']) {
@@ -259,17 +382,6 @@
         requestAnimationFrame(tick);
       }
 
-      function renderStats(stats) {
-        const section = document.querySelector('.github-stats');
-        const entering = section.getAnimations?.().find(animation => animation.animationName === 'profile-enter');
-        const waiting = entering && entering.currentTime < entering.effect.getTiming().delay;
-        renderCounts(stats, !waiting);
-        if (waiting) {
-          section.addEventListener('animationstart', () => renderCounts(stats, true), { once: true });
-        }
-        renderLanguages(stats.languages);
-      }
-
       function renderLanguages(languages) {
         document.querySelector('#top-language').textContent = languages[0]?.[0] ?? '—';
         const list = document.querySelector('#languages');
@@ -303,18 +415,31 @@
       async function loadStats() {
         showState('loading', 'Loading GitHub stats…');
         try {
-          renderStats(await getStats());
+          // Fetch immediately, but keep the landing positions stable during assembly.
+          const stats = await getStats();
+          await introDone;
+          renderCounts(stats);
+          renderLanguages(stats.languages);
           showState('ready');
         } catch (error) {
+          await introDone;
           renderError(error);
         }
       }
 
+      // Lay out cached chips before measuring the card, then count once visible.
+      const cached = readCache();
+      if (cached) {
+        renderCounts(cached, false);
+        renderLanguages(cached.languages);
+        showState('ready');
+      }
+      const introDone = playAssembly();
       retry.addEventListener('click', loadStats);
-      loadStats();
+      if (cached) introDone.then(() => renderCounts(cached));
+      else loadStats();
 
       // Desktop tilt — measure the stationary wrapper to avoid feedback.
-      const card = document.querySelector('.profile-card');
       const tiltEnabled = matchMedia(
         '(prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine)'
       );
@@ -363,6 +488,7 @@
       --glow: #c9eee1;
       --dot: #10584015;
       --rim: #50b695;
+      --card-radius: 1.6rem;
       --card: #fff;
       --ink: #152e28;
       --muted: #49645d;
@@ -426,7 +552,7 @@
       border: 1px solid transparent;
       background: linear-gradient(var(--card), var(--card)) padding-box,
                   linear-gradient(140deg, var(--rim), var(--line) 45%, var(--rim)) border-box;
-      border-radius: 1.6rem;
+      border-radius: var(--card-radius);
       box-shadow: 0 3px 8px #021c1610, 0 16px 38px #021c1615, 0 34px 80px #021c1612;
     }
 
@@ -513,9 +639,8 @@
       gap: .5rem;
     }
 
-    dt, h3 { color: var(--muted); font-size: .85rem; }
+    dt { color: var(--muted); font-size: .85rem; }
     dd { font-variant-numeric: tabular-nums; margin: 0; font-size: 1.2rem; font-weight: 700; }
-    h3 { margin: 1rem 0 .5rem; }
     #top-language { font-size: .98rem; line-height: 1.8; }
     .language-chip {
       display: inline-flex;
@@ -525,7 +650,12 @@
       padding: .35rem .65rem;
     }
     .skeleton span { background: var(--line); height: 3.25rem; border-radius: .6rem; }
-    .skeleton span:last-child { grid-column: 1 / -1; margin: .5rem 10% 0; }
+    /* Reserve space for two chip rows on phones and one on larger screens. */
+    .skeleton span:last-child { grid-column: 1 / -1; height: 2.625rem; margin: .5rem 10% 0; }
+    @media (min-width: 30rem) {
+      .skeleton span { height: 2.1rem; }
+      .skeleton span:last-child { height: 1.375rem; }
+    }
     .skeleton[hidden] { display: none; }
     .github-profile { display: inline-block; color: var(--accent); text-underline-offset: .25em; }
     .github-profile:hover, .github-profile:focus-visible {
@@ -659,6 +789,36 @@
       color: var(--card);
     }
 
+    /* Share the action row on desktop without changing the mobile reading order. */
+    @media (min-width: 48rem) {
+      .card-stage { width: min(100%, 28rem); }
+      .profile-card {
+        display: grid;
+        grid-template-columns: 1fr auto;
+      }
+      .profile-card > * { grid-column: 1 / -1; }
+      .profile-card header { height: 7.5rem; }
+      .initials { width: 5.5rem; margin: -2.75rem auto .375rem; }
+      .availability { margin: .375rem auto .5rem; }
+      .profile-card section { margin: 1rem 1.25rem; }
+      .profile-card h2 { margin: .75rem 0 .625rem; }
+      .github-stats dl { margin: 0 0 .625rem; }
+      .skeleton span:last-child { height: 1rem; }
+      .profile-actions {
+        grid-column: 1;
+        grid-row: 8;
+        margin: 0 0 0 1rem;
+        gap: .5rem;
+      }
+      .social-links {
+        grid-column: 2;
+        grid-row: 8;
+        gap: .5rem;
+        margin-right: 1rem;
+        padding: 0;
+      }
+    }
+
     /* Animations */
     @media (prefers-reduced-motion: no-preference) {
       .availability::before { animation: status-pulse 2.6s ease-in-out infinite; }
@@ -696,101 +856,39 @@
       }
     }
 
-    /* Intro */
-    .paper { display: none; }
+    /* Intro — the real card stays in flow and never fades. */
+    .fragments {
+      position: absolute;
+      z-index: 1;
+      top: 0;
+      left: 0;
+      width: 100%;
+      overflow: clip;
+      pointer-events: none;
+    }
+
+    .fragment {
+      position: absolute;
+      margin-left: var(--origin-x);
+      margin-top: var(--origin-y);
+      background-color: var(--card);
+      background-image:
+        var(--landscape),
+        repeating-linear-gradient(24deg, #87582709 0 1px, transparent 1px 4px),
+        repeating-linear-gradient(107deg, #ffffff09 0 1px, transparent 1px 5px);
+      background-repeat: no-repeat, repeat, repeat;
+      background-size: var(--header-size), 32px 32px, 40px 40px;
+    }
+
+    /* Round only the four outside corners of the assembled 4-column grid. */
+    .fragment:first-child { border-top-left-radius: var(--card-radius); }
+    .fragment:nth-child(4) { border-top-right-radius: var(--card-radius); }
+    .fragment:nth-last-child(4) { border-bottom-left-radius: var(--card-radius); }
+    .fragment:last-child { border-bottom-right-radius: var(--card-radius); }
 
     @media (prefers-reduced-motion: no-preference) {
-      @keyframes profile-enter {
-        from { opacity: 0; transform: translateY(12px); }
-        to { opacity: 1; transform: translateY(0); }
-      }
-
-      /* The real card sets the dimensions. Only the paper surface folds. */
-      .intro::before {
-        content: "";
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-        background: #07171038;
-        animation: dim-page 1000ms forwards;
-      }
-      @keyframes dim-page { 0%, 72% { opacity: 1; } 100% { opacity: 0; } }
-      .intro .paper {
-        z-index: 1;
-        display: grid;
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        perspective: 1500px;
-        grid-template-rows: repeat(3, 1fr);
-        animation: open-paper 1000ms both;
-      }
-      .intro .sheet {
-        position: relative;
-        background:
-          repeating-linear-gradient(24deg, #99612208 0 1px, transparent 1px 4px),
-          repeating-linear-gradient(107deg, #fff6 0 1px, transparent 1px 5px),
-          #fff8e9;
-        box-shadow: 0 6px 14px #28180730, 0 22px 44px #12181140;
-      }
-      .paper-landscape {
-        position: absolute;
-        inset: 0 0 auto;
-        width: 100%;
-        height: 9rem;
-        background: var(--sky);
-        border-radius: inherit;
-      }
-      @media (min-width: 30rem) {
-        .paper-landscape { height: 10rem; }
-      }
-      .intro .upper {
-        transform-origin: bottom;
-        border-radius: 1.6rem 1.6rem 0 0;
-        animation: open-top 350ms 360ms ease-in-out both;
-        z-index: 2;
-      }
-      .intro .lower {
-        transform-origin: top;
-        border-radius: 0 0 1.6rem 1.6rem;
-        animation: open-bottom 320ms 540ms ease-in-out both;
-        z-index: 1;
-      }
-      .intro .sheet::after {
-        position: absolute;
-        inset: 0;
-        content: "";
-        display: block;
-        height: 100%;
-        border-radius: inherit;
-        background: linear-gradient(var(--edge, to bottom), #0003, transparent 25%, #ffffff14);
-        animation: flatten-crease 280ms 610ms both;
-      }
-      .intro .upper::after { --edge: to top; animation-delay: 450ms; }
-      .intro .profile-card { animation: reveal-card 1000ms backwards; }
-      @keyframes open-paper {
-        0% { transform: translateY(min(0px, 46svh - 50%)) rotate(-24deg) scale(.26, .34); }
-        0%, 42% { filter: url(#paper-wrinkles); }
-        43%, 100% { filter: none; }
-        44% { transform: rotate(-3deg) scale(.85); }
-        83% { transform: rotate(0deg) scale(.99); }
-        91% { transform: scale(1.015); opacity: 1; }
-        100% { transform: scale(1); opacity: 0; }
-      }
-      @keyframes open-top { from { transform: rotateX(-178deg); } to { transform: rotateX(0deg); } }
-      @keyframes open-bottom { from { transform: rotateX(178deg); } to { transform: rotateX(0deg); } }
-      @keyframes flatten-crease { from { opacity: 1; } to { opacity: 0; } }
-      @keyframes reveal-card { 0%, 91% { opacity: 0; } 100% { opacity: 1; } }
-
-      .intro .profile-card > :is(.initials, h1, p, .skills, .github-stats, .social-links, .profile-actions) {
-        animation: profile-enter 260ms ease-out calc(1000ms + var(--delay)) backwards;
-      }
-      .profile-card > .initials { --delay: 50ms; }
-      .profile-card > h1 { --delay: 100ms; }
-      .profile-card > p { --delay: 150ms; }
-      .profile-card > :is(.skills, .profile-actions) { --delay: 200ms; }
-      .profile-card > .github-stats { --delay: 250ms; }
-      .profile-card > .social-links { --delay: 300ms; }
+      .assembling .profile-card { visibility: hidden; }
+      .intro .profile-card > :not(header) { opacity: 0; }
     }
   </style>
   <noscript>
@@ -802,32 +900,6 @@
 </head>
 <body>
   <div class="card-stage">
-    <!-- A decorative shell avoids duplicating interactive elements or IDs. -->
-    <div class="paper" aria-hidden="true">
-      <svg width="0" height="0" style="position:absolute">
-        <defs>
-          <filter id="paper-wrinkles" x="-20%" y="-10%" width="140%" height="120%"
-                  color-interpolation-filters="sRGB">
-            <feTurbulence type="fractalNoise" baseFrequency=".023 .016" numOctaves="3" seed="9" result="noise"/>
-            <feDisplacementMap in="SourceGraphic" in2="noise" xChannelSelector="R"
-                               yChannelSelector="G" scale="46" result="warped">
-              <animate attributeName="scale" begin="indefinite" dur=".41s" fill="freeze"
-                       values="46;0" calcMode="spline" keyTimes="0;1" keySplines=".35 0 .2 1"/>
-            </feDisplacementMap>
-            <feDiffuseLighting in="noise" surfaceScale="12" diffuseConstant="1.2" result="light">
-              <feDistantLight azimuth="230" elevation="52"/>
-              <animate attributeName="surfaceScale" begin="indefinite" dur=".41s" fill="freeze" from="12" to="0"/>
-            </feDiffuseLighting>
-            <feComposite in="light" in2="warped" operator="in" result="shading"/>
-            <feComposite in="shading" in2="warped" operator="arithmetic" k2=".18" k3=".82"/>
-          </filter>
-        </defs>
-      </svg>
-      <div class="sheet upper"></div>
-      <div class="sheet"></div>
-      <div class="sheet lower"></div>
-    </div>
-
     <main class="profile-card">
       <header>
         <svg aria-hidden="true" viewBox="0 0 420 160" preserveAspectRatio="xMidYMid slice">
@@ -908,8 +980,7 @@
               <div><dt>Total stars</dt><dd id="stars"></dd></div>
               <div><dt>Top language</dt><dd id="top-language"></dd></div>
             </dl>
-            <h3>Top languages by repository count</h3>
-            <ul id="languages"></ul>
+            <ul id="languages" aria-label="Top languages by repository count"></ul>
           </div>
         </div>
         <button id="retry" class="action" type="button" hidden>Retry</button>
